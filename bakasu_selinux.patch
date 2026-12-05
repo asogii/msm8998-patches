@@ -1,0 +1,16 @@
+diff --git a/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c b/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c
+--- a/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c
++++ b/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c
+@@ -96,10 +96,10 @@
+     }
+ 
+     static void (*security_dump_masked_av_fn)(struct policydb *policydb, struct context *scontext, struct context *tcontext,
+-                                            u16 tclass, u32 permissions, const char *reason) = ksu_security_dump_masked_av;
++                                            u16 tclass, u32 permissions, const char *reason) = NULL;
+     static void (*context_struct_compute_av_fn)(struct policydb *policydb, struct context *scontext,
+                                                 struct context *tcontext, u16 tclass, struct av_decision *avd,
+-                                                struct extended_perms *xperms) = ksu_context_struct_compute_av_fn;
++                                                struct extended_perms *xperms) = NULL;
+ #endif
+ // clang-format on
+ 
