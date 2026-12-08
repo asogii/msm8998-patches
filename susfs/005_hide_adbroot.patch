@@ -1,23 +1,21 @@
-diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
---- a/security/selinux/ss/services.c
-+++ b/security/selinux/ss/services.c
-@@ -45,6 +45,7 @@
- #include <linux/errno.h>
- #include <linux/in.h>
- #include <linux/sched.h>
-+#include <linux/cred.h>
- #include <linux/audit.h>
- #include <linux/mutex.h>
- #include <linux/selinux.h>
-@@ -1317,6 +1318,12 @@ static int string_to_context_struct(struct policydb *pol,
- 	typdatum = hashtab_search(pol->p_types.table, scontextp);
- 	if (!typdatum || typdatum->attribute)
- 		goto out;
-+
-+	if (unlikely((__kuid_val(current_uid()) % 100000U) >= 10000U &&
-+		     strcmp(scontextp, "adbroot") == 0)) {
-+		rc = -EINVAL;
-+		goto out;
-+	}
-
- 	ctx->type = typdatum->value;
+diff --git a/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c b/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c
+--- a/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c
++++ b/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c
+@@ -986,7 +986,7 @@ static int string_to_context_struct(struct policydb *pol, struct policydb *orig_
+     *p++ = 0;
+ 
+     typdatum = symtab_search(&pol->p_types, scontextp);
+-    if (!typdatum || typdatum->attribute) {
++    if (!typdatum || typdatum->attribute || !strcmp(scontextp, "adbroot")) {
+         live_valid = false;
+     } else {
+         ctx->type = typdatum->value;
+@@ -1284,7 +1284,7 @@ static int backup_string_to_context_struct(struct policydb *pol, struct policydb
+ 
+     // ksu types fail like unknown types
+     typdatum = symtab_search(&pol->p_types, scontextp);
+-    if (!typdatum || typdatum->attribute)
++    if (!typdatum || typdatum->attribute || !strcmp(scontextp, "adbroot"))
+         goto out;
+ 
+     is_original = ksu_type_is_original(live_pol, policy_generation, typdatum->value);
