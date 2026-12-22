@@ -1,8 +1,16 @@
 diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
 --- a/kernel/src/nomount.h
 +++ b/kernel/src/nomount.h
-@@ -386,9 +386,28 @@
+@@ -365,10 +365,70 @@
+ # define nm_inode_permission(inode, mask) inode_permission(inode, mask)
+ #endif
  
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
++# define nm_full_name_hash(salt, name, len) full_name_hash((const unsigned char *)(name), (len))
++#else
++# define nm_full_name_hash(salt, name, len) full_name_hash((salt), (name), (len))
++#endif
++
  #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
  # define nm_lookup_one_len_unlocked(name, dentry, len) lookup_one_unlocked(&nop_mnt_idmap, &(struct qstr)QSTR_INIT((name), (len)), dentry)
 +#elif LINUX_VERSION_CODE < KERNEL_VERSION(4, 6, 0)
@@ -10,9 +18,50 @@ diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
 +                                                        struct dentry *base,
 +                                                        int len)
 +{
-+    struct dentry *dentry;
++    struct qstr this = QSTR_INIT(name, len);
 +    struct inode *dir = d_inode(base);
++    struct dentry *dentry;
++    int err;
 +
++    if (!dir)
++        return ERR_PTR(-ENOENT);
++    if (len > NAME_MAX)
++        return ERR_PTR(-ENAMETOOLONG);
++    if (!len || memchr(name, '/', len))
++        return ERR_PTR(-EACCES);
++
++    err = inode_permission(dir, MAY_EXEC);
++    if (err)
++        return ERR_PTR(err);
++
++    this.hash = nm_full_name_hash(base, this.name, this.len);
++    if (unlikely(base->d_flags & DCACHE_OP_HASH)) {
++        err = base->d_op->d_hash(base, &this);
++        if (err < 0)
++            return ERR_PTR(err);
++    }
++
++    dentry = d_lookup(base, &this);
++    if (dentry) {
++        if (dentry->d_flags & DCACHE_OP_REVALIDATE) {
++            err = dentry->d_op->d_revalidate(dentry, 0);
++            if (err <= 0) {
++                if (!err)
++                    d_invalidate(dentry);
++                dput(dentry);
++                if (err < 0)
++                    return ERR_PTR(err);
++                dentry = NULL;
++            }
++        }
++        if (dentry)
++            return dentry;
++    }
++
++#if defined(CONFIG_DEBUG_MUTEXES) || defined(CONFIG_MUTEX_SPIN_ON_OWNER)
++    if (unlikely(READ_ONCE(dir->i_mutex.owner) == current))
++        return ERR_PTR(-EDEADLK);
++#endif
 +    inode_lock(dir);
 +    dentry = lookup_one_len(name, base, len);
 +    inode_unlock(dir);
@@ -21,16 +70,9 @@ diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
  #else
  # define nm_lookup_one_len_unlocked lookup_one_len_unlocked
  #endif
-+
-+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
-+# define nm_full_name_hash(salt, name, len) full_name_hash((const unsigned char *)(name), (len))
-+#else
-+# define nm_full_name_hash(salt, name, len) full_name_hash((salt), (name), (len))
-+#endif
  
  #ifndef for_each_alias
- #define for_each_alias(dentry, inode) \
-@@ -421,17 +440,19 @@
+@@ -420,34 +480,38 @@
  
  static inline int nm_call_iterate(struct file *file, struct dir_context *ctx, const struct file_operations *fop)
  {
@@ -46,13 +88,22 @@ diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
      return -ENOTDIR;
  }
  
+ static inline u32 nm_name_hash(const char *name, size_t len) {
+-    return full_name_hash((const void *)(unsigned long)nm_name_salt, name, len);
++    return nm_full_name_hash((const void *)(unsigned long)nm_name_salt, name, len);
+ }
+ 
  static inline struct dentry *nm_hash_and_lookup(struct dentry *dir, struct qstr *n) {
 -    n->hash = full_name_hash(dir, n->name, n->len);
 +    n->hash = nm_full_name_hash(dir, n->name, n->len);
      return (unlikely(dir->d_flags & DCACHE_OP_HASH) && dir->d_op->d_hash(dir, n) < 0) ? NULL : d_lookup(dir, n);
  }
  
-@@ -443,8 +464,10 @@
+ static inline struct nm_dir_ops *nm_get_nm_iop(const struct inode_operations *iop) {
+     if (likely(iop) && iop->lookup == nm_hijacked_lookup)
+         return container_of(iop, struct nm_dir_ops, fake_iop);
+     return NULL;
+ }
  
  static inline struct nm_dir_ops *nm_get_nm_fop(const struct file_operations *fop) {
      if (unlikely(!fop)) return NULL;
@@ -66,72 +117,130 @@ diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
 diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
 --- a/kernel/src/nomount.c
 +++ b/kernel/src/nomount.c
-@@ -78,7 +78,7 @@
+@@ -270,6 +270,7 @@
+     if (!info) return;
  
- static inline u32 nm_name_hash(const char *name, size_t len)
- {
--    return full_name_hash((const void *)(unsigned long)NM_MAGIC_SIG, name, len);
-+    return nm_full_name_hash((const void *)(unsigned long)NM_MAGIC_SIG, name, len);
- }
- 
- static struct nm_leaf *nm_find_leaf_in_dir(struct nm_dir_node *dir_node, const char *name, size_t len)
-@@ -576,21 +576,55 @@
+     WRITE_ONCE(inode->i_private, NULL);
++    inode->i_mapping = &inode->i_data;
+     nm_node_put(info->node);
+     if (info->r_path.dentry) path_put(&info->r_path);
+     kfree_rcu(info, rcu);
+@@ -772,21 +773,97 @@
      return ops ? ops->orig_iop : iop;
  }
  
++static void nm_restore_dentry_dops(struct dentry *dentry, struct nm_dir_ops *ops)
++{
++    const struct dentry_operations *orig;
++
++    if (!ops || !dentry || READ_ONCE(dentry->d_op) != &ops->fake_dops)
++        return;
++    orig = nm_get_orig_dops(ops);
++    if (!orig)
++        return;
++
++    spin_lock(&dentry->d_lock);
++    if (dentry->d_op == &ops->fake_dops) {
++        if (!orig->d_revalidate) {
++            dentry->d_flags &= ~DCACHE_OP_REVALIDATE;
++            smp_wmb();
++        }
++        WRITE_ONCE(dentry->d_op, orig);
++    }
++    spin_unlock(&dentry->d_lock);
++}
++
 +#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
 +static int nm_hijacked_rename(struct inode *old_dir, struct dentry *old_dentry,
 +                              struct inode *new_dir, struct dentry *new_dentry)
 +{
-+    const struct inode_operations *orig_iop;
++    const struct inode_operations *iop = smp_load_acquire(&old_dir->i_op);
++    struct nm_dir_ops *old_ops = nm_get_nm_iop(iop);
++    const struct inode_operations *orig_iop = old_ops ? old_ops->orig_iop : iop;
 +    struct inode *old_inode = d_inode(old_dentry);
 +    struct inode *new_inode = d_inode(new_dentry);
++    int ret;
 +
 +    if ((old_inode && nm_inode_is_virtual(old_inode)) || (new_inode && nm_inode_is_virtual(new_inode)))
 +        return -EPERM;
 +
-+    orig_iop = nm_get_real_iop(old_dir);
-+    if (orig_iop && orig_iop->rename)
-+        return orig_iop->rename(old_dir, old_dentry, new_dir, new_dentry);
-+    return -EPERM;
++    if (!orig_iop || !orig_iop->rename)
++        return -EPERM;
++    ret = orig_iop->rename(old_dir, old_dentry, new_dir, new_dentry);
++    if (!ret && old_dir != new_dir)
++        nm_restore_dentry_dops(old_dentry, old_ops);
++    return ret;
 +}
 +
 +static int nm_hijacked_rename2(struct inode *old_dir, struct dentry *old_dentry,
 +                               struct inode *new_dir, struct dentry *new_dentry, unsigned int flags)
 +{
-+    const struct inode_operations *orig_iop;
++    const struct inode_operations *iop = smp_load_acquire(&old_dir->i_op);
++    struct nm_dir_ops *old_ops = nm_get_nm_iop(iop);
++    const struct inode_operations *orig_iop = old_ops ? old_ops->orig_iop : iop;
 +    struct inode *old_inode = d_inode(old_dentry);
 +    struct inode *new_inode = d_inode(new_dentry);
++    int ret;
 +
 +    if ((old_inode && nm_inode_is_virtual(old_inode)) || (new_inode && nm_inode_is_virtual(new_inode)))
 +        return -EPERM;
 +
-+    orig_iop = nm_get_real_iop(old_dir);
-+    if (orig_iop && orig_iop->rename2)
-+        return orig_iop->rename2(old_dir, old_dentry, new_dir, new_dentry, flags);
-+    return -EPERM;
++    if (!orig_iop || !orig_iop->rename2)
++        return -EPERM;
++    ret = orig_iop->rename2(old_dir, old_dentry, new_dir, new_dentry, flags);
++    if (!ret && old_dir != new_dir) {
++        nm_restore_dentry_dops(old_dentry, old_ops);
++        if (flags & RENAME_EXCHANGE)
++            nm_restore_dentry_dops(new_dentry, nm_get_nm_iop(smp_load_acquire(&new_dir->i_op)));
++    }
++    return ret;
 +}
 +#else
  static int nm_hijacked_rename(IDMAP_ARG struct inode *old_dir, struct dentry *old_dentry,
                                 struct inode *new_dir, struct dentry *new_dentry, unsigned int flags)
  {
-     const struct inode_operations *orig_iop;
+-    const struct inode_operations *orig_iop;
++    const struct inode_operations *iop = smp_load_acquire(&old_dir->i_op);
++    struct nm_dir_ops *old_ops = nm_get_nm_iop(iop);
++    const struct inode_operations *orig_iop = old_ops ? old_ops->orig_iop : iop;
      struct inode *old_inode = d_inode(old_dentry);
      struct inode *new_inode = d_inode(new_dentry);
++    int ret;
  
      if ((old_inode && nm_inode_is_virtual(old_inode)) || (new_inode && nm_inode_is_virtual(new_inode)))
          return -EPERM;
  
-     orig_iop = nm_get_real_iop(old_dir);
-     if (orig_iop && orig_iop->rename)
-         return orig_iop->rename(IDMAP_CALL old_dir, old_dentry, new_dir, new_dentry, flags);
-     return -EPERM;
+-    orig_iop = nm_get_real_iop(old_dir);
+-    if (orig_iop && orig_iop->rename)
+-        return orig_iop->rename(IDMAP_CALL old_dir, old_dentry, new_dir, new_dentry, flags);
+-    return -EPERM;
++    if (!orig_iop || !orig_iop->rename)
++        return -EPERM;
++    ret = orig_iop->rename(IDMAP_CALL old_dir, old_dentry, new_dir, new_dentry, flags);
++    if (!ret && old_dir != new_dir) {
++        nm_restore_dentry_dops(old_dentry, old_ops);
++        if (flags & RENAME_EXCHANGE)
++            nm_restore_dentry_dops(new_dentry, nm_get_nm_iop(smp_load_acquire(&new_dir->i_op)));
++    }
++    return ret;
  }
 +#endif
  
  static int nm_hijacked_rmdir(struct inode *dir, struct dentry *dentry)
  {
-@@ -890,21 +924,76 @@
+@@ -1074,7 +1151,11 @@
+ static int nm_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+ {
+     struct file *real_file = file->private_data;
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
++    if (!real_file) return filemap_write_and_wait_range(file->f_mapping, start, end);
++#else
+     if (!real_file) return file_write_and_wait_range(file, start, end);
++#endif
+     if (!real_file->f_op->fsync) return -EINVAL;
+     return real_file->f_op->fsync(real_file, start, end, datasync);
+ }
+@@ -1151,19 +1232,75 @@
      return err;
  }
  
@@ -159,8 +268,9 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
 +    info = inode ? inode->i_private : NULL;
 +    if (unlikely(!info || !info->r_path.dentry)) return ERR_PTR(-ECHILD);
 +
-+    real_inode = d_backing_inode(info->r_path.dentry);
-+    if (real_inode && real_inode->i_op->follow_link) {
++    real_inode = info->r_inode;
++    if (unlikely(!real_inode || !real_inode->i_nlink)) return ERR_PTR(-EINVAL);
++    if (real_inode->i_op->follow_link) {
 +        void *real_cookie = NULL;
 +        const char *res = real_inode->i_op->follow_link(info->r_path.dentry, &real_cookie);
 +        if (!IS_ERR(res) && real_inode->i_op->put_link) {
@@ -193,22 +303,20 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  {
      struct nm_inode_info *info = inode->i_private;
      struct inode *real_inode;
-     struct dentry *target_dentry;
      if (unlikely(!info || !info->r_path.dentry)) return ERR_PTR(-ECHILD);
  
-     real_inode = d_backing_inode(info->r_path.dentry);
-     target_dentry = dentry ? info->r_path.dentry : NULL;
-     if (real_inode && real_inode->i_op->get_link) {
-         return real_inode->i_op->get_link(target_dentry, real_inode, done);
-     }
+     real_inode = info->r_inode;
+     if (unlikely(!real_inode || !real_inode->i_nlink)) return ERR_PTR(-EINVAL);
+     if (real_inode->i_op->get_link)
+         return real_inode->i_op->get_link(dentry ? info->r_path.dentry : NULL, real_inode, done);
  
      return ERR_PTR(-EINVAL);
  }
 +#endif
  
+ /** Directory operations **/
  static int nm_dir_iterate_dir(struct file *file, struct dir_context *ctx)
- {
-@@ -986,16 +1075,35 @@
+@@ -1239,16 +1376,35 @@
      const struct xattr_handler *orig;
  };
  
@@ -227,12 +335,12 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
          if (unlikely(!info || !info->r_path.dentry)) return -ENODATA;
 +#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0)
 +        {
-+            struct inode *r_inode = d_inode(info->r_path.dentry);
++            struct inode *r_inode = info->r_inode;
 +            if (!r_inode || !r_inode->i_op || !r_inode->i_op->getxattr) return -EOPNOTSUPP;
 +            return r_inode->i_op->getxattr(info->r_path.dentry, xattr_full_name(handler, name), buffer, size);
 +        }
 +#else
-         return __vfs_getxattr(info->r_path.dentry, d_inode(info->r_path.dentry), xattr_full_name(handler, name), buffer, size FLAGS_VAL);
+         return __vfs_getxattr(info->r_path.dentry, info->r_inode, xattr_full_name(handler, name), buffer, size FLAGS_VAL);
 +#endif
      }
  
@@ -244,7 +352,7 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  }
  
  #ifdef NM_HAS_XATTR__GET
-@@ -1015,9 +1123,17 @@
+@@ -1268,22 +1424,34 @@
  }
  #endif
  
@@ -262,7 +370,12 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
      struct nm_xattr_proxy *proxy = container_of(handler, struct nm_xattr_proxy, fake);
      if (nm_inode_is_virtual(inode)) {
          struct nm_inode_info *info = inode->i_private;
-@@ -1030,7 +1146,11 @@
+         const char *full_name;
+ 
+         if (unlikely(!info || !info->r_path.dentry)) return -ENODATA;
+         if (sb_rdonly(info->r_inode->i_sb)) return -EROFS;
+         full_name = xattr_full_name(handler, name);
+         if (buffer)
              return vfs_setxattr(IDMAP_PATH(info->r_path) info->r_path.dentry, full_name, buffer, size, flags);
          return vfs_removexattr(IDMAP_PATH(info->r_path) info->r_path.dentry, full_name);
      }
@@ -273,8 +386,8 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
 +#endif
  }
  
- static int nm_encode_fh(struct inode *inode, __u32 *fh, int *max_len, struct inode *parent)
-@@ -1189,7 +1309,18 @@
+ /** Superblock hooks **/
+@@ -1363,26 +1531,44 @@
      .getattr = nm_getattr,
      .setattr = nm_setattr,
      .listxattr = nm_listxattr,
@@ -293,7 +406,8 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  };
  
  static const struct file_operations nm_dir_fops = {
-@@ -1198,7 +1329,9 @@
+     .owner = THIS_MODULE,
+     .open = nm_open,
      .release = nm_release,
      .llseek = default_llseek,
      .read = generic_read_dir,
@@ -303,7 +417,10 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
      .iterate = nm_dir_iterate_dir,
  #endif
-@@ -1209,6 +1342,11 @@
+ };
+ 
+ static const struct inode_operations nm_dir_iops = {
+     .lookup = nm_dir_lookup,
      .getattr = nm_getattr,
      .setattr = nm_setattr,
      .listxattr = nm_listxattr,
@@ -315,10 +432,10 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  };
  
  /* --- Hijacking Management --- */
-@@ -1298,11 +1436,14 @@
-     if (ops) return ops->dir_node == dir_node ? 0 : -EBUSY;
-     const struct file_operations *fop = smp_load_acquire(&inode->i_fop);
-     if ((ops = nm_get_nm_fop(fop))) return ops->dir_node == dir_node ? 0 : -EBUSY;
+@@ -1482,36 +1668,46 @@
+         }
+         return -EBUSY;
+     }
 -    bool iterate = fop && (fop->iterate_shared
 -#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
 -        || fop->iterate
@@ -335,7 +452,17 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  
      if (!iop && !iterate) return -EOPNOTSUPP;
      if (!(ops = kmalloc(sizeof(*ops), GFP_KERNEL))) return -ENOMEM;
-@@ -1319,14 +1460,21 @@
+     if ((err = nm_hijack_superblock(inode->i_sb, true))) {
+         kfree(ops);
+         return err;
+     }
+ 
+     ops->orig_iop = iop;
+     ops->orig_fop = fop;
+     ops->orig_dops = NULL;
+     ops->node = node;
+     ops->sb_pseudo = nm_is_pseudo_fs(inode->i_sb);
+     if (iop) {
          ops->fake_iop = *iop;
          ops->fake_iop.lookup = nm_hijacked_lookup;
          ops->fake_iop.unlink = nm_hijacked_unlink;

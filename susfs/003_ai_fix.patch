@@ -221,20 +221,6 @@ diff --git a/fs/namei.c b/fs/namei.c
  		    susfs_is_inode_sus_path(dentry->d_inode)) {
  			bool is_fuse = dentry->d_inode->i_sb->s_magic == FUSE_SUPER_MAGIC;
  
-@@ -3674,10 +3681,10 @@ static struct file *path_openat(struct n
- 		}
- 	}
- #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
--		if (!error && old_dfd != -1 &&
--			SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(nd->path.dentry->d_inode))
-+		if (!error && (opened & FILE_OPENED) && old_dfd != -1 &&
-+			SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(file_inode(file)))
- 		{
--			fake_filename = susfs_open_redirect_spoof_do_sys_openat(nd->path.dentry->d_inode);
-+			fake_filename = susfs_open_redirect_spoof_do_sys_openat(file_inode(file));
- 			if (fake_filename && !IS_ERR(fake_filename)) {
- 				const char *new_s = NULL;
- 				struct file *new_file;
 diff --git a/fs/namespace.c b/fs/namespace.c
 --- a/fs/namespace.c
 +++ b/fs/namespace.c
@@ -263,21 +249,6 @@ diff --git a/fs/namespace.c b/fs/namespace.c
  	dget(mnt->mnt.mnt_root);
  	unlock_mount_hash();
  	return &mnt->mnt;
-diff --git a/fs/proc/base.c b/fs/proc/base.c
---- a/fs/proc/base.c
-+++ b/fs/proc/base.c
-@@ -1831,8 +1831,10 @@ static int do_proc_readlink(struct path
- 
- #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
- 	if (SUSFS_IS_INODE_OPEN_REDIRECT(path->dentry->d_inode)) {
--		if (!susfs_open_redirect_spoof_do_proc_readlink(path->dentry->d_inode, tmp, buflen)) {
-+		if (!susfs_open_redirect_spoof_do_proc_readlink(path->dentry->d_inode, tmp, PAGE_SIZE)) {
- 			len = strlen(tmp);
-+			if (len > buflen)
-+				len = buflen;
- 			if (copy_to_user(buffer, tmp, len))
- 				len = -EFAULT;
- 			goto out;
 diff --git a/fs/readdir.c b/fs/readdir.c
 --- a/fs/readdir.c
 +++ b/fs/readdir.c
@@ -478,7 +449,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  	if (!entry) {
  		err = -ENOMEM;
  		goto unlock;
-@@ -328,6 +330,7 @@ void susfs_add_sus_path(void __user **us
+@@ -330,6 +332,7 @@ void susfs_add_sus_path(void __user **us
  		info.err = -EFAULT;
  		goto out_copy_to_user;
  	}
@@ -486,7 +457,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	info.err = kern_path(info.target_pathname, LOOKUP_FOLLOW, &path);
  	if (info.err) {
-@@ -379,6 +382,7 @@ void susfs_add_sus_path_loop(void __user
+@@ -381,6 +384,7 @@ void susfs_add_sus_path_loop(void __user
  		info.err = -EFAULT;
  		goto out_copy_to_user;
  	}
@@ -494,7 +465,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	if (*info.target_pathname == '\0') {
  		SUSFS_LOGE("target_pathname cannot be empty\n");
-@@ -391,13 +395,12 @@ void susfs_add_sus_path_loop(void __user
+@@ -393,13 +397,12 @@ void susfs_add_sus_path_loop(void __user
  		info.err = -ENOMEM;
  		goto out_copy_to_user;
  	}
@@ -510,7 +481,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  	info.err = 0;
  out_copy_to_user:
  	if (copy_to_user(&((struct st_susfs_sus_path __user*)*user_info)->err, &info.err, sizeof(info.err))) {
-@@ -415,30 +418,30 @@ static void susfs_run_sus_path_loop(void
+@@ -417,30 +420,30 @@ static void susfs_run_sus_path_loop(void
  	int srcu_idx = srcu_read_lock(&susfs_srcu_sus_path_loop);
  
  	list_for_each_entry_rcu(cursor, &LH_SUS_PATH_LOOP, list) {
@@ -549,7 +520,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  			}
  			path_put(&path);
  		}
-@@ -450,46 +453,38 @@ static void susfs_run_sus_path_loop(void
+@@ -452,46 +455,38 @@ static void susfs_run_sus_path_loop(void
  
  __attribute__((hot)) bool susfs_is_inode_sus_path(struct inode *inode)
  {
@@ -616,7 +587,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  }
  
  /*****************************************/
-@@ -793,8 +788,7 @@ void susfs_set_sus_path_uid_filter(void
+@@ -795,8 +790,7 @@ void susfs_set_sus_path_uid_filter(void
  		is_uid_filter_set_before = true;
  	mutex_unlock(&susfs_mutex_lock_sus_path_uid_filter);
  	synchronize_rcu();
@@ -626,7 +597,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	SUSFS_LOGI("the sus path uid filter is set\n");
  	err = 0;
-@@ -872,8 +866,7 @@ static int susfs_sus_path_app_strings_wo
+@@ -874,8 +868,7 @@ static int susfs_sus_path_app_strings_wo
  	new_bitmap = NULL;
  	mutex_unlock(&susfs_mutex_lock_sus_path_uid_filter);
  	synchronize_rcu();
@@ -636,7 +607,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	SUSFS_LOGI("the uids of the sus path uid filter are resolved again\n");
  
-@@ -967,7 +960,7 @@ out_copy_to_user:
+@@ -969,7 +962,7 @@ out_copy_to_user:
  /* sus_kstat */
  #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
  static DEFINE_MUTEX(susfs_mutex_lock_sus_kstat);
@@ -645,7 +616,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  extern int calculate_f_flags_wrapper(struct vfsmount *mnt);
  extern int statfs_by_dentry_wrapper(struct dentry *dentry, struct kstatfs *buf);
-@@ -1053,6 +1046,7 @@ void susfs_add_sus_kstat(void __user **u
+@@ -1055,6 +1048,7 @@ void susfs_add_sus_kstat(void __user **u
  		info.err = -EFAULT;
  		goto out_copy_to_user;
  	}
@@ -653,7 +624,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	if (*info.target_pathname == '\0') {
  		info.err = -EINVAL;
-@@ -1168,6 +1162,7 @@ void susfs_update_sus_kstat(void __user
+@@ -1170,6 +1164,7 @@ void susfs_update_sus_kstat(void __user
  		info.err = -EFAULT;
  		goto out_copy_to_user;
  	}
@@ -661,7 +632,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	new_entry = kzalloc(sizeof(struct st_susfs_sus_kstat_hlist), GFP_KERNEL);
  	if (!new_entry) {
-@@ -1213,29 +1208,16 @@ out_copy_to_user:
+@@ -1215,29 +1210,16 @@ out_copy_to_user:
  }
  
  __attribute__((hot)) bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse) {
@@ -697,13 +668,8 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  }
  
  void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask)
-@@ -1264,10 +1246,11 @@ void susfs_sus_kstat_spoof_generic_filla
- out_spoof_kstat:
- 	rcu_read_lock();
- 	hash_for_each_possible_rcu(SUS_KSTAT_HLIST, entry, node, target_ino) {
--		if (entry->target_dev == target_dev &&
-+		if (entry->target_ino == target_ino &&
-+			entry->target_dev == target_dev &&
+@@ -1270,7 +1252,7 @@ out_spoof_kstat:
+ 			entry->target_dev == target_dev &&
  			entry->is_fuse == is_fuse)
  		{
 -			SUSFS_LOGI("spoofing kstat for vfs_getattr_nosec, target_ino: %lu, target_dev: %u\n",
@@ -711,7 +677,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  					target_ino, target_dev);
  			if (entry->info.flags & KSTAT_SPOOF_INO)
  				stat->ino = entry->info.spoofed_ino;
-@@ -1305,38 +1288,28 @@ out_spoof_kstat:
+@@ -1308,39 +1290,28 @@ out_spoof_kstat:
  
  void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev, unsigned long *out_ino) {
  	struct st_susfs_sus_kstat_hlist *entry = NULL;
@@ -739,11 +705,11 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 -	if (!inode->i_mapping) {
 -		SUSFS_LOGE("inode->i_mapping is NULL\n");
 +	if (!inode)
-+		return;
-+	mapping = READ_ONCE(inode->i_mapping);
-+	if (!mapping || likely(!test_bit(AS_FLAGS_SUS_KSTAT, &mapping->flags)))
  		return;
 -	}
++	mapping = READ_ONCE(inode->i_mapping);
++	if (!mapping || likely(!test_bit(AS_FLAGS_SUS_KSTAT, &mapping->flags)))
++		return;
  
 +	is_fuse = (inode->i_sb && inode->i_sb->s_magic == FUSE_SUPER_MAGIC);
  	target_ino = inode->i_ino;
@@ -752,9 +718,8 @@ diff --git a/fs/susfs.c b/fs/susfs.c
 -out_spoof_kstat:
  	rcu_read_lock();
  	hash_for_each_possible_rcu(SUS_KSTAT_HLIST, entry, node, target_ino) {
--		if (entry->target_dev == target_dev &&
-+		if (entry->target_ino == target_ino &&
-+			entry->target_dev == target_dev &&
+ 		if (entry->target_ino == target_ino &&
+ 			entry->target_dev == target_dev &&
  			entry->is_fuse == is_fuse)
  		{
 -			SUSFS_LOGI("spoofing kstat for show_map_vma, target_ino: %lu, target_dev: %u\n", target_ino, target_dev);
@@ -762,46 +727,34 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  			*out_dev = entry->info.spoofed_dev;
  			*out_ino = entry->info.spoofed_ino;
  			rcu_read_unlock();
-@@ -1355,9 +1328,10 @@ int susfs_sus_kstat_spoof_vfs_statfs(str
- 
- 	rcu_read_lock();
- 	hash_for_each_possible_rcu(SUS_KSTAT_HLIST, entry, node, target_inode->i_ino) {
--		if (entry->target_dev == inode->i_sb->s_dev)
-+		if (entry->target_ino == target_inode->i_ino &&
-+			entry->target_dev == target_inode->i_sb->s_dev)
+@@ -1363,7 +1334,7 @@ int susfs_sus_kstat_spoof_vfs_statfs(str
+ 			entry->target_dev == target_inode->i_sb->s_dev &&
+ 			entry->is_fuse == *is_fuse)
  		{
 -			SUSFS_LOGI("spoofing kstat for vfs_statfs, target_ino: %lu, target_dev: %u\n", target_inode->i_ino, target_inode->i_sb->s_dev);
 +			SUSFS_LOGI_RL("spoofing kstat for vfs_statfs, target_ino: %lu, target_dev: %u\n", target_inode->i_ino, target_inode->i_sb->s_dev);
  			memcpy(buf, &entry->spoofed_kstatfs, sizeof(struct kstatfs));
  			rcu_read_unlock();
  			return 0;
-@@ -1372,9 +1346,10 @@ void susfs_sus_kstat_spoof_inotify_fdinf
- 
- 	rcu_read_lock();
- 	hash_for_each_possible_rcu(SUS_KSTAT_HLIST, entry, node, *out_target_ino) {
--		if (entry->target_dev == *out_target_dev)
-+		if (entry->target_ino == *out_target_ino &&
-+			entry->target_dev == *out_target_dev)
+@@ -1381,7 +1352,7 @@ void susfs_sus_kstat_spoof_inotify_fdinf
+ 		if (entry->target_ino == *out_target_ino &&
+ 			entry->target_dev == *out_target_dev)
  		{
 -			SUSFS_LOGI("spoofing kstat for inotify_fdinfo, target_ino: %lu, target_dev: %u\n", *out_target_ino, *out_target_dev);
 +			SUSFS_LOGI_RL("spoofing kstat for inotify_fdinfo, target_ino: %lu, target_dev: %u\n", *out_target_ino, *out_target_dev);
  			*out_target_ino = entry->info.spoofed_ino;
  			*out_target_dev = entry->info.spoofed_dev;
  			rcu_read_unlock();
-@@ -1389,9 +1364,10 @@ void susfs_sus_kstat_spoof_proc_fd_seq_s
- 
- 	rcu_read_lock();
- 	hash_for_each_possible_rcu(SUS_KSTAT_HLIST, entry, node, *out_target_ino) {
--		if (entry->target_dev == target_dev)
-+		if (entry->target_ino == *out_target_ino &&
-+			entry->target_dev == target_dev)
+@@ -1399,7 +1370,7 @@ void susfs_sus_kstat_spoof_proc_fd_seq_s
+ 		if (entry->target_ino == *out_target_ino &&
+ 			entry->target_dev == target_dev)
  		{
 -			SUSFS_LOGI("spoofing kstat for proc_fd_seq_show, target_ino: %lu, target_dev: %u\n", *out_target_ino, target_dev);
 +			SUSFS_LOGI_RL("spoofing kstat for proc_fd_seq_show, target_ino: %lu, target_dev: %u\n", *out_target_ino, target_dev);
  			*out_target_mnt_id = entry->spoofed_mnt_id;
  			*out_target_ino = entry->info.spoofed_ino;
  			rcu_read_unlock();
-@@ -1415,6 +1391,8 @@ void susfs_set_uname(void __user **user_
+@@ -1423,6 +1394,8 @@ void susfs_set_uname(void __user **user_
  		info.err = -EFAULT;
  		goto out_copy_to_user;
  	}
@@ -810,7 +763,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	if (*info.release == '\0' || *info.version == '\0') {
  		info.err = -EFAULT;
-@@ -1423,14 +1401,14 @@ void susfs_set_uname(void __user **user_
+@@ -1431,14 +1404,14 @@ void susfs_set_uname(void __user **user_
  
  	write_seqlock(&susfs_uname_seqlock);
  	if (!strcmp(info.release, "default")) {
@@ -829,7 +782,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  	}
  	write_sequnlock(&susfs_uname_seqlock);
  
-@@ -1453,8 +1431,8 @@ void susfs_spoof_uname(struct new_utsnam
+@@ -1461,8 +1434,8 @@ void susfs_spoof_uname(struct new_utsnam
  
  	do {
  		seq = read_seqbegin(&susfs_uname_seqlock);
@@ -840,7 +793,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  	} while (read_seqretry(&susfs_uname_seqlock, seq));
  }
  #endif // #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
-@@ -1493,7 +1471,7 @@ DEFINE_STATIC_KEY_FALSE(susfs_is_fake_cm
+@@ -1501,7 +1474,7 @@ DEFINE_STATIC_KEY_FALSE(susfs_is_fake_cm
  static DEFINE_SEQLOCK(susfs_fake_cmdline_or_bootconfig_seqlock);
  
  void susfs_set_cmdline_or_bootconfig(void __user **user_info) {
@@ -849,7 +802,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  	int err = 0;
  
  	if (!info) {
-@@ -1504,10 +1482,11 @@ void susfs_set_cmdline_or_bootconfig(voi
+@@ -1512,10 +1485,11 @@ void susfs_set_cmdline_or_bootconfig(voi
  		return;
  	}
  
@@ -862,7 +815,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	if (*info->fake_cmdline_or_bootconfig == '\0') {
  		info->err = -EINVAL;
-@@ -1515,7 +1494,7 @@ void susfs_set_cmdline_or_bootconfig(voi
+@@ -1523,7 +1497,7 @@ void susfs_set_cmdline_or_bootconfig(voi
  	}
  
  	if (!fake_cmdline_or_bootconfig) {
@@ -871,7 +824,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  		if (!fake_cmdline_or_bootconfig) {
  			info->err = -ENOMEM;
  			goto out_copy_to_user;
-@@ -1525,7 +1504,7 @@ void susfs_set_cmdline_or_bootconfig(voi
+@@ -1533,7 +1507,7 @@ void susfs_set_cmdline_or_bootconfig(voi
  	write_seqlock(&susfs_fake_cmdline_or_bootconfig_seqlock);
  	strscpy(fake_cmdline_or_bootconfig,
  			info->fake_cmdline_or_bootconfig,
@@ -880,7 +833,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  	write_sequnlock(&susfs_fake_cmdline_or_bootconfig_seqlock);
  
  	if (!static_key_enabled(&susfs_is_fake_cmdline_or_bootconfig_buffer_set))
-@@ -1540,14 +1519,12 @@ out_copy_to_user:
+@@ -1548,14 +1522,12 @@ out_copy_to_user:
  		info->err = -EFAULT;
  	}
  	SUSFS_LOGI("CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG -> ret: %d\n", info->err);
@@ -897,7 +850,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	if (!buf) {
  		return;
-@@ -1557,14 +1534,14 @@ void susfs_spoof_cmdline_or_bootconfig(s
+@@ -1565,14 +1537,14 @@ void susfs_spoof_cmdline_or_bootconfig(s
  		strscpy(buf, fake_cmdline_or_bootconfig, SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE);
  	} while (read_seqretry(&susfs_fake_cmdline_or_bootconfig_seqlock, seq));
  	seq_puts(m, buf);
@@ -914,7 +867,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  DEFINE_SRCU(susfs_srcu_open_redirect);
  
  void susfs_add_open_redirect(void __user **user_info) {
-@@ -1580,8 +1557,10 @@ void susfs_add_open_redirect(void __user
+@@ -1588,8 +1560,10 @@ void susfs_add_open_redirect(void __user
  		info.err = -EFAULT;
  		goto out_copy_to_user;
  	}
@@ -926,7 +879,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
                  info.err = -EINVAL;
  		SUSFS_LOGE("empty target_pathname\n");
                  goto out_copy_to_user;
-@@ -1657,8 +1636,8 @@ void susfs_add_open_redirect(void __user
+@@ -1683,8 +1657,8 @@ void susfs_add_open_redirect(void __user
  	new_entry_redirected->reversed_lookup_only = true;
  	new_entry_redirected->spoofed_mnt_id = new_entry_target->spoofed_mnt_id;
  	memcpy(&new_entry_redirected->spoofed_kstatfs, &new_entry_target->spoofed_kstatfs, sizeof(struct kstatfs));
@@ -937,7 +890,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	// check for existing entries, delete it first if so
  	mutex_lock(&susfs_mutex_lock_open_redirect);
-@@ -1679,8 +1658,10 @@ void susfs_add_open_redirect(void __user
+@@ -1705,8 +1679,10 @@ void susfs_add_open_redirect(void __user
  	}
  
  	if (is_first_dup_found) {
@@ -950,15 +903,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  				is_second_dup_found = true;
  				hash_del_rcu(&tmp_entry_redirected->node);
  				break;
-@@ -1734,6 +1715,7 @@ struct filename *susfs_open_redirect_spo
- 
- 	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
- 		if (!entry->reversed_lookup_only &&
-+			entry->target_ino == inode->i_ino &&
- 			entry->target_dev == inode->i_sb->s_dev)
- 		{
- 			switch(entry->info.uid_scheme) {
-@@ -1760,7 +1742,7 @@ struct filename *susfs_open_redirect_spo
+@@ -1787,7 +1763,7 @@ struct filename *susfs_open_redirect_spo
  				default:
  					goto out_srcu_read_unlock;
  			}
@@ -967,12 +912,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  					entry->info.target_pathname, entry->info.redirected_pathname, entry->info.uid_scheme);
  			new_filename = getname_kernel(entry->info.redirected_pathname);
  			srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
-@@ -1778,11 +1760,12 @@ int susfs_open_redirect_spoof_vfs_readli
- 
- 	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
- 		if (entry->reversed_lookup_only &&
-+			entry->target_ino == inode->i_ino &&
- 			entry->target_dev == inode->i_sb->s_dev)
+@@ -1810,7 +1786,7 @@ int susfs_open_redirect_spoof_vfs_readli
  		{
  			int len;
  
@@ -981,39 +921,17 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  					entry->info.target_pathname, entry->info.redirected_pathname);
  			len = readlink_copy(buffer, buflen, entry->info.redirected_pathname);
  			srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
-@@ -1797,18 +1780,20 @@ int susfs_open_redirect_spoof_do_proc_re
- 	struct st_susfs_open_redirect_hlist *entry = NULL;
- 	int srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);
- 
-+	if (buflen <= 0) {
-+		srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
-+		return -EINVAL;
-+	}
-+
- 	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
- 		if (entry->reversed_lookup_only &&
-+			entry->target_ino == inode->i_ino &&
+@@ -1833,7 +1809,7 @@ int susfs_open_redirect_spoof_do_proc_re
+ 			entry->target_ino == inode->i_ino &&
  			entry->target_dev == inode->i_sb->s_dev)
  		{
 -			SUSFS_LOGI("spoof path '%s' to '%s'\n",
 +			SUSFS_LOGI_RL("spoof path '%s' to '%s'\n",
  					entry->info.target_pathname, entry->info.redirected_pathname);
--			if (strlen(entry->info.redirected_pathname) >= buflen) {
--				SUSFS_LOGE("buflen not big enough\n");
--				srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
--				return -ENAMETOOLONG;
--			}
--			strscpy(tmp_buf, entry->info.redirected_pathname, SUSFS_MAX_LEN_PATHNAME - 1);
-+			strscpy(tmp_buf, entry->info.redirected_pathname,
-+				min_t(size_t, buflen, SUSFS_MAX_LEN_PATHNAME));
- 			srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
- 			return 0;
- 		}
-@@ -1828,9 +1813,10 @@ int susfs_open_redirect_spoof_show_map_v
- 
- 	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
- 		if (entry->reversed_lookup_only &&
-+			entry->target_ino == inode->i_ino &&
+ 			strscpy(tmp_buf, entry->info.redirected_pathname,
+ 					min_t(size_t, buflen, SUSFS_MAX_LEN_PATHNAME));
+@@ -1861,7 +1837,7 @@ int susfs_open_redirect_spoof_show_map_v
+ 			entry->target_ino == inode->i_ino &&
  			entry->target_dev == inode->i_sb->s_dev)
  		{
 -			SUSFS_LOGI("spoof maps ino/dev/name for redirected path: '%s'\n",
@@ -1021,7 +939,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  					entry->info.target_pathname);
  			*out_ino = entry->redirected_ino;
  			*out_dev = entry->redirected_dev;
-@@ -1853,6 +1839,7 @@ void susfs_add_sus_map(void __user **use
+@@ -1884,6 +1860,7 @@ void susfs_add_sus_map(void __user **use
  		info.err = -EFAULT;
  		goto out_copy_to_user;
  	}
@@ -1029,7 +947,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	info.err = kern_path(info.target_pathname, LOOKUP_FOLLOW, &path);
  	if (info.err) {
-@@ -2181,8 +2168,7 @@ void susfs_set_priority_uid_filter(void
+@@ -2212,8 +2189,7 @@ void susfs_set_priority_uid_filter(void
  		is_uid_filter_set_before = true;
  	mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
  	synchronize_rcu();
@@ -1039,7 +957,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	SUSFS_LOGI("the priority uid filter is set\n");
  	err = 0;
-@@ -2260,8 +2246,7 @@ static int susfs_priority_app_strings_wo
+@@ -2291,8 +2267,7 @@ static int susfs_priority_app_strings_wo
  	new_bitmap = NULL;
  	mutex_unlock(&susfs_mutex_lock_priority_uid_filter);
  	synchronize_rcu();
@@ -1049,16 +967,16 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  
  	SUSFS_LOGI("the uids of the priority uid filter are resolved again\n");
  
-@@ -2361,7 +2346,7 @@ static int copy_config_to_buf(const char
+@@ -2392,7 +2367,7 @@ static int __maybe_unused copy_config_to
  }
  
  void susfs_get_enabled_features(void __user **user_info) {
 -	struct st_susfs_enabled_features *info = (struct st_susfs_enabled_features *)kzalloc(sizeof(struct st_susfs_enabled_features), GFP_KERNEL);
 +	struct st_susfs_enabled_features *info = susfs_kvmalloc(sizeof(*info), GFP_KERNEL | __GFP_ZERO);
- 	char *buf_ptr = NULL;
- 	size_t copied_size = 0;
+ 	char *buf_ptr __maybe_unused = NULL;
+ 	size_t copied_size __maybe_unused = 0;
  	int err = 0;
-@@ -2438,9 +2423,7 @@ out_copy_to_user:
+@@ -2469,9 +2444,7 @@ out_copy_to_user:
  		info->err = -EFAULT;
  	}
  	SUSFS_LOGI("CMD_SUSFS_SHOW_ENABLED_FEATURES -> ret: %d\n", info->err);
@@ -1069,7 +987,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  }
  
  /* show_variant */
-@@ -2452,7 +2435,7 @@ void susfs_show_variant(void __user **us
+@@ -2483,7 +2456,7 @@ void susfs_show_variant(void __user **us
  		goto out_copy_to_user;
  	}
  
@@ -1078,7 +996,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  	info.err = 0;
  out_copy_to_user:
  	if (copy_to_user((struct st_susfs_variant __user*)*user_info, &info, sizeof(info))) {
-@@ -2470,7 +2453,7 @@ void susfs_show_version(void __user **us
+@@ -2501,7 +2474,7 @@ void susfs_show_version(void __user **us
  		goto out_copy_to_user;
  	}
  
@@ -1087,7 +1005,7 @@ diff --git a/fs/susfs.c b/fs/susfs.c
  	info.err = 0;
  out_copy_to_user:
  	if (copy_to_user((struct st_susfs_version __user*)*user_info, &info, sizeof(info))) {
-@@ -2687,7 +2670,7 @@ static void susfs_run_extra_works(struct
+@@ -2738,7 +2711,7 @@ static void susfs_run_extra_works(struct
  }
  
  /* susfs_init */
@@ -1179,7 +1097,7 @@ diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
 diff --git a/scripts/kallsyms.c b/scripts/kallsyms.c
 --- a/scripts/kallsyms.c
 +++ b/scripts/kallsyms.c
-@@ -781,11 +781,42 @@ static int symbol_valid(struct sym_entry *s)
+@@ -830,11 +830,42 @@ static int symbol_valid(struct sym_entry *s)
  	}
  
  	if (ksu_susfs_symbol_hide) {
