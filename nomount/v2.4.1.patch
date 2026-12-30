@@ -1,7 +1,7 @@
 diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
 --- a/kernel/src/nomount.h
 +++ b/kernel/src/nomount.h
-@@ -365,10 +365,70 @@
+@@ -332,10 +332,70 @@
  # define nm_inode_permission(inode, mask) inode_permission(inode, mask)
  #endif
  
@@ -72,15 +72,24 @@ diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
  #endif
  
  #ifndef for_each_alias
-@@ -420,34 +480,38 @@
+@@ -362,6 +422,9 @@
+ #ifndef IS_ENCRYPTED
+ # define IS_ENCRYPTED(inode) false
+ #endif
++#ifndef OVERLAYFS_SUPER_MAGIC
++# define OVERLAYFS_SUPER_MAGIC 0x794c7630
++#endif
  
+ static inline void nm_sync_inode_size(struct inode *v_inode, struct inode *r_inode)
+ {
+@@ -403,44 +463,48 @@
  static inline int nm_call_iterate(struct file *file, struct dir_context *ctx, const struct file_operations *fop)
  {
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
      if (fop->iterate_shared)
          return fop->iterate_shared(file, ctx);
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
 -    else if (fop->iterate)
 +    if (fop->iterate)
          return fop->iterate(file, ctx);
@@ -91,6 +100,16 @@ diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
  static inline u32 nm_name_hash(const char *name, size_t len) {
 -    return full_name_hash((const void *)(unsigned long)nm_name_salt, name, len);
 +    return nm_full_name_hash((const void *)(unsigned long)nm_name_salt, name, len);
+ }
+ 
+ static inline bool nm_child_bloom_maybe(const struct nm_child_array *arr, const char *name, size_t len, u32 *hash_out)
+ {
+     u32 h = nm_name_hash(name, len);
+ 
+     *hash_out = h;
+     if (!arr || !arr->count || arr->count > 128)
+         return true;
+     return (arr->bloom[0] >> (h & 63)) & 1 && (arr->bloom[1] >> ((h >> 6) & 63)) & 1;
  }
  
  static inline struct dentry *nm_hash_and_lookup(struct dentry *dir, struct qstr *n) {
@@ -111,13 +130,14 @@ diff --git a/kernel/src/nomount.h b/kernel/src/nomount.h
      if (fop->iterate_shared == nm_hijacked_iterate_dir)
          return container_of(fop, struct nm_dir_ops, fake_fop);
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
      if (fop->iterate == nm_hijacked_iterate_dir)
          return container_of(fop, struct nm_dir_ops, fake_fop);
+ #endif
 diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
 --- a/kernel/src/nomount.c
 +++ b/kernel/src/nomount.c
-@@ -270,6 +270,7 @@
+@@ -312,6 +312,7 @@
      if (!info) return;
  
      WRITE_ONCE(inode->i_private, NULL);
@@ -125,7 +145,7 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
      nm_node_put(info->node);
      if (info->r_path.dentry) path_put(&info->r_path);
      kfree_rcu(info, rcu);
-@@ -772,21 +773,97 @@
+@@ -984,21 +985,97 @@
      return ops ? ops->orig_iop : iop;
  }
  
@@ -228,19 +248,7 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  
  static int nm_hijacked_rmdir(struct inode *dir, struct dentry *dentry)
  {
-@@ -1074,7 +1151,11 @@
- static int nm_fsync(struct file *file, loff_t start, loff_t end, int datasync)
- {
-     struct file *real_file = file->private_data;
-+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
-+    if (!real_file) return filemap_write_and_wait_range(file->f_mapping, start, end);
-+#else
-     if (!real_file) return file_write_and_wait_range(file, start, end);
-+#endif
-     if (!real_file->f_op->fsync) return -EINVAL;
-     return real_file->f_op->fsync(real_file, start, end, datasync);
- }
-@@ -1151,19 +1232,75 @@
+@@ -1393,19 +1470,75 @@
      return err;
  }
  
@@ -315,8 +323,8 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
 +#endif
  
  /** Directory operations **/
- static int nm_dir_iterate_dir(struct file *file, struct dir_context *ctx)
-@@ -1239,16 +1376,35 @@
+ static loff_t nm_dir_llseek(struct file *file, loff_t offset, int whence)
+@@ -1500,16 +1633,35 @@
      const struct xattr_handler *orig;
  };
  
@@ -352,7 +360,7 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  }
  
  #ifdef NM_HAS_XATTR__GET
-@@ -1268,22 +1424,34 @@
+@@ -1529,22 +1681,34 @@
  }
  #endif
  
@@ -387,7 +395,7 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  }
  
  /** Superblock hooks **/
-@@ -1363,26 +1531,44 @@
+@@ -1624,26 +1788,44 @@
      .getattr = nm_getattr,
      .setattr = nm_setattr,
      .listxattr = nm_listxattr,
@@ -409,12 +417,12 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
      .owner = THIS_MODULE,
      .open = nm_open,
      .release = nm_release,
-     .llseek = default_llseek,
+     .llseek = nm_dir_llseek,
      .read = generic_read_dir,
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
      .iterate_shared = nm_dir_iterate_dir,
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
      .iterate = nm_dir_iterate_dir,
  #endif
  };
@@ -432,12 +440,12 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
  };
  
  /* --- Hijacking Management --- */
-@@ -1482,36 +1668,46 @@
+@@ -1743,38 +1925,48 @@
          }
          return -EBUSY;
      }
 -    bool iterate = fop && (fop->iterate_shared
--#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+-#if defined(NM_HAS_ITERATE)
 -        || fop->iterate
 -#endif
 -    );
@@ -445,7 +453,7 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
 +        fop->iterate_shared ||
 +#endif
-+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
++#if defined(NM_HAS_ITERATE)
 +        fop->iterate ||
 +#endif
 +        false);
@@ -478,9 +486,11 @@ diff --git a/kernel/src/nomount.c b/kernel/src/nomount.c
      if (fop) {
          ops->fake_fop = *fop;
          ops->fake_fop.owner = THIS_MODULE;
+         ops->fake_fop.release = nm_hijacked_dir_release;
+         if (iterate && fop->llseek) ops->fake_fop.llseek = nm_hijacked_dir_llseek;
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0)
          if (fop->iterate_shared) ops->fake_fop.iterate_shared = nm_hijacked_iterate_dir;
 +#endif
- #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+ #if defined(NM_HAS_ITERATE)
          if (fop->iterate) ops->fake_fop.iterate = nm_hijacked_iterate_dir;
  #endif

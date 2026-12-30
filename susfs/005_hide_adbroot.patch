@@ -6,7 +6,7 @@ diff --git a/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c b/drivers
  
      typdatum = symtab_search(&pol->p_types, scontextp);
 -    if (!typdatum || typdatum->attribute) {
-+    if (!typdatum || typdatum->attribute || !strcmp(scontextp, "adbroot")) {
++    if (!typdatum || typdatum->attribute || !strncmp(scontextp, "adbroot", 7)) {
          live_valid = false;
      } else {
          ctx->type = typdatum->value;
@@ -15,7 +15,7 @@ diff --git a/drivers/kernelsu/feature/selinux_hide/selinux_hide_auto.c b/drivers
      // ksu types fail like unknown types
      typdatum = symtab_search(&pol->p_types, scontextp);
 -    if (!typdatum || typdatum->attribute)
-+    if (!typdatum || typdatum->attribute || !strcmp(scontextp, "adbroot"))
++    if (!typdatum || typdatum->attribute || !strncmp(scontextp, "adbroot", 7))
          goto out;
  
      is_original = ksu_type_is_original(live_pol, policy_generation, typdatum->value);
